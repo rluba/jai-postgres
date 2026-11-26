@@ -1,6 +1,10 @@
 #module_parameters ()(SUPPORT_DATE_AS_STRINGS := false); // SUPPORT_DATE requires https://github.com/rluba/jai-date, at least for now.
 
-connect :: (conn_str: string) -> *PGconn, success: bool {
+// connect() returns a connection even on failure so that the caller can extract error details, if needed.
+// But that means the returned connection has to be passed to disconnect(), even if success is false.
+// libpq’s connect_timeout only applies to the blocking PQconnectdb, so we enforce timeout_ms ourselves.
+// Otherwise, an unreachable server blocks us until the operating system’s TCP timeout.
+connect :: (conn_str: string, timeout_ms := 10_000) -> *PGconn, success: bool {
     conn_c_str := to_c_string(conn_str);
     defer free(conn_c_str);
     conn := PQconnectStart(conn_c_str);
@@ -9,13 +13,37 @@ connect :: (conn_str: string) -> *PGconn, success: bool {
         return conn, false;
     }
 
-    result := PQconnectPoll(conn);
-    while result != PostgresPollingStatusType.PGRES_POLLING_OK && result != PostgresPollingStatusType.PGRES_POLLING_FAILED {
-        newResult := PQconnectPoll(conn);
-        // if (result != newResult) {
-        //     print("Connecting… %\n", result);
-        // }
-        result = newResult;
+    deadline := current_time_monotonic() + milliseconds_to_apollo(timeout_ms);
+    // See https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-PQCONNECTSTARTPARAMS
+    // Right after PQconnectStart, we have to behave as if PQconnectPoll returned PGRES_POLLING_WRITING.
+    result := PostgresPollingStatusType.PGRES_POLLING_WRITING;
+    while result != .PGRES_POLLING_OK && result != .PGRES_POLLING_FAILED {
+        #if OS != .WINDOWS {
+            if result == .PGRES_POLLING_READING || result == .PGRES_POLLING_WRITING {
+                remaining_ms := to_milliseconds(deadline - current_time_monotonic());
+                if remaining_ms <= 0 {
+                    log_error("Couldn’t connect within % ms\n", timeout_ms);
+                    return conn, false;
+                }
+
+                // libpq might switch sockets while it tries different addresses
+                socket: pollfd;
+                socket.fd = PQsocket(conn);
+                if result == .PGRES_POLLING_READING {
+                    socket.events = POLLIN;
+                } else {
+                    socket.events = POLLOUT;
+                }
+                poll_result := poll(*socket, 1, cast(s32) remaining_ms);
+                if poll_result < 0 && errno() != EINTR {
+                    log_error("Couldn’t wait for the connection: %\n", errno());
+                    return conn, false;
+                }
+                if poll_result <= 0 continue; // Timed out or interrupted
+            }
+        }
+
+        result = PQconnectPoll(conn);
     }
 
     if result == PostgresPollingStatusType.PGRES_POLLING_FAILED {
