@@ -100,10 +100,10 @@ send_query :: (conn: *PGconn, command: string, args: .. Any) -> success: bool {
 
     push_allocator(pool_allocator_proc, *pool);
 
-    param_types   := NewArray(args.count, Oid, initialized = false);
-    param_values  := NewArray(args.count, *u8, initialized = false);
-    param_lengths := NewArray(args.count, s32, initialized = false);
-    param_formats := NewArray(args.count, s32, initialized = false);
+    param_types   := NewArray(args.count, Oid, initialize = false);
+    param_values  := NewArray(args.count, *u8, initialize = false);
+    param_lengths := NewArray(args.count, s32, initialize = false);
+    param_formats := NewArray(args.count, s32, initialize = false);
 
     for arg, index: args {
         if arg.type.type == {
@@ -273,7 +273,7 @@ get_results :: (query_res: *PGresult, info: *Type_Info, ignore_unknown := false)
     }
 
     num_columns := PQnfields(query_res);
-    column_members := NewArray(num_columns, Member_Offset, initialized = false);
+    column_members := NewArray(num_columns, Member_Offset, initialize = false);
     defer array_free(column_members);
 
     for col: 0..num_columns - 1 {
